@@ -1,19 +1,17 @@
 "use client";
 
 import { useState, useRef } from "react";
-import ReactMarkdown from "react-markdown";
 
 export default function Home() {
   const [prompt, setPrompt] = useState("");
   const [response, setResponse] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied'>('idle');
-  const [responseTime, setResponseTime] = useState<string | null>(null);
-  const [verbosity, setVerbosity] = useState<'short' | 'normal' | 'detailed'>('normal');
+  const [useSystemPrompt, setUseSystemPrompt] = useState(false);
+  const [systemPrompt, setSystemPrompt] = useState("");
+  const [forceJSON, setForceJSON] = useState(false);
+  const [parsed, setParsed] = useState<any | null>(null);
 
-
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const replyRef = useRef<HTMLDivElement | null>(null);
 
   async function handleSubmit() {
@@ -31,30 +29,29 @@ export default function Home() {
       const res = await fetch("/api/ai", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ prompt: trimmed, options: { verbosity, timeoutMs: 10000 } }),
+        body: JSON.stringify({ prompt: trimmed, systemPrompt: useSystemPrompt ? systemPrompt : undefined, options: { forceJSON } }),
       });
 
       const data = await res.json();
 
       if (!res.ok || data?.error) {
-        // Timeout mapped to 504 on the server
-        if (res.status === 504 || data?.error === "Request timed out") {
-          setError("Request timed out. Try 'Short' mode or try again.");
-          return;
-        }
         setError(data?.error || `Request failed (${res.status})`);
         return;
       }
 
-      if (!data?.reply) {
+      // If force JSON was requested and server returned parsed object
+      if (forceJSON && data && typeof data === "object" && (data.issues || data.improvements || data.accessibility || data.performance)) {
+        setParsed(data);
+        setResponse("");
+      } else if (data?.reply) {
+        setResponse(data.reply);
+        setParsed(null);
+      } else {
         setError("No reply from server.");
         return;
       }
 
-      setResponse(data.reply);
-      setResponseTime(new Date().toLocaleTimeString());
-      setCopyStatus('idle');
-      // move focus to the reply region for accessibility
+      // focus the response for accessibility
       setTimeout(() => replyRef.current?.focus(), 50);
     } catch (err: any) {
       setError(err?.message || "Unexpected error");
@@ -64,50 +61,86 @@ export default function Home() {
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-    // Cmd/Ctrl + Enter submits; Shift+Enter inserts newline
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       e.preventDefault();
       handleSubmit();
     }
   }
 
-  function handleClear() {
-    setPrompt("");
-    setResponse("");
-    setError(null);
-    textareaRef.current?.focus();
+  // Simple, forgiving extractor: looks for headings like "Issues:", "Improvements:", etc.
+  function extractSection(text: string, heading: string) {
+    const lower = text.toLowerCase();
+    const key = heading.toLowerCase() + ":";
+    const start = lower.indexOf(key);
+    if (start === -1) return "";
+    const rest = text.slice(start + key.length);
+    const headings = ["issues:", "improvements:", "accessibility:", "performance:"];
+    let end = rest.length;
+    headings.forEach((hd) => {
+      const idx = rest.toLowerCase().indexOf(hd);
+      if (idx !== -1 && idx < end) end = idx;
+    });
+    return rest.slice(0, end).trim();
   }
 
-  function handleCopy() {
-    if (!response) return;
-    navigator.clipboard.writeText(response);
-    setCopyStatus('copied');
-    setTimeout(() => setCopyStatus('idle'), 2000);
-  }
+  const sections = parsed ? {
+    issues: (parsed.issues || []).join('\n\n'),
+    improvements: (parsed.improvements || []).join('\n\n'),
+    accessibility: (parsed.accessibility || []).join('\n\n'),
+    performance: (parsed.performance || []).join('\n\n'),
+  } : {
+    issues: response ? extractSection(response, "Issues") : "",
+    improvements: response ? extractSection(response, "Improvements") : "",
+    accessibility: response ? extractSection(response, "Accessibility") : "",
+    performance: response ? extractSection(response, "Performance") : "",
+  };
 
   return (
     <main className="p-6 max-w-xl mx-auto">
       <h1 className="text-2xl font-bold mb-4">AI Assistant (Gemini)</h1>
 
       <textarea
-        ref={textareaRef}
         className="w-full border p-2 rounded mb-2"
-        rows={4}
-        placeholder="Ask something... (Press ⌘/Ctrl+Enter to submit)"
+        rows={8}
+        placeholder="Ask anything or paste code/snippets (press ⌘/Ctrl+Enter to submit)"
         value={prompt}
         onChange={(e) => setPrompt(e.target.value)}
         onKeyDown={handleKeyDown}
         aria-label="AI prompt input"
       />
 
-      <div className="flex items-center gap-2 mb-4">
+      <div className="flex items-center gap-4 mb-2">
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={useSystemPrompt} onChange={(e) => setUseSystemPrompt(e.target.checked)} />
+          <span>Use custom system prompt</span>
+        </label>
+
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked={forceJSON} onChange={(e) => setForceJSON(e.target.checked)} />
+          <span>Force JSON output</span>
+        </label>
+      </div>
+
+      {useSystemPrompt && (
+        <textarea
+          className="w-full border p-2 rounded mb-2"
+          rows={3}
+          placeholder="Custom system prompt (e.g., 'You are a helpful assistant...')"
+          value={systemPrompt}
+          onChange={(e) => setSystemPrompt(e.target.value)}
+        />
+      )}
+
+      {error && (
+        <div className="mb-3 text-sm text-red-700">{error}</div>
+      )}
+
+      <div className="flex items-center gap-2">
         <button
           onClick={handleSubmit}
           disabled={loading || !prompt.trim()}
           className={`px-4 py-2 rounded text-white ${
-            loading || !prompt.trim()
-              ? "bg-gray-400 cursor-not-allowed"
-              : "bg-black"
+            loading || !prompt.trim() ? "bg-gray-400 cursor-not-allowed" : "bg-black"
           }`}
           aria-busy={loading}
         >
@@ -130,77 +163,51 @@ export default function Home() {
         </button>
 
         <button
-          onClick={handleClear}
+          onClick={() => { setPrompt(""); setResponse(""); setParsed(null); setError(null); }}
           className="px-3 py-2 rounded border"
-          aria-label="Clear prompt and response"
         >
           Clear
         </button>
-
-        <div className="ml-auto flex items-center gap-2">
-          <label className="text-sm">Answer length:</label>
-          <select
-            value={verbosity}
-            onChange={(e) => setVerbosity(e.target.value as any)}
-            className="rounded border px-2 py-1 text-sm"
-            aria-label="Answer length"
-          >
-            <option value="short">Short</option>
-            <option value="normal">Normal</option>
-            <option value="detailed">Detailed</option>
-          </select>
-        </div>
       </div>
 
-      {error && (
-        <div className="mb-4 p-3 rounded bg-red-50 border border-red-200 text-red-800">
-          {error}
-        </div>
-      )}
-
       {response && (
-        <div ref={replyRef} tabIndex={-1} role="region" aria-live="polite" className="mt-4">
-          <div className="overflow-hidden rounded-lg shadow-lg border border-slate-200 bg-white">
-            <div className="flex items-center justify-between px-4 py-2 bg-gradient-to-r from-indigo-600 to-purple-600 text-white">
-              <div className="flex items-center gap-3">
-                <strong>AI Response</strong>
-                <span className="text-xs bg-white/20 px-2 py-0.5 rounded">Gemini</span>
-              </div>
-
-              <div className="flex items-center gap-2">
-                {responseTime && <span className="text-xs opacity-90">{responseTime}</span>}
-
-                <button
-                  onClick={handleCopy}
-                  className="flex items-center gap-2 px-2 py-1 bg-white/10 hover:bg-white/20 rounded text-white text-sm"
-                  aria-label="Copy response"
-                >
-                  {copyStatus === 'copied' ? (
-                    <span className="text-sm">Copied</span>
-                  ) : (
-                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" viewBox="0 0 20 20" fill="currentColor">
-                      <path d="M8 2a2 2 0 00-2 2v1H5a2 2 0 00-2 2v7a2 2 0 002 2h7a2 2 0 002-2v-1h1a2 2 0 002-2V6a2 2 0 00-2-2H8z" />
-                    </svg>
-                  )}
-                </button>
-              </div>
-            </div>
-
-            <div className="p-4">
-              <div className="prose max-w-none">
-                <ReactMarkdown components={{
-                  code({ node, inline, className, children, ...props }) {
-                    return inline ? (
-                      <code className="bg-slate-100 px-1 py-0.5 rounded text-sm">{children as any}</code>
-                    ) : (
-                      <pre className="bg-slate-900 text-white p-3 rounded overflow-auto text-sm"><code>{children as any}</code></pre>
-                    );
-                  }
-                }}>{response}</ReactMarkdown>
-              </div>
-            </div>
+        <>
+          <div
+            ref={replyRef}
+            tabIndex={-1}
+            role="region"
+            aria-live="polite"
+            className="mt-4 p-4 border rounded bg-gray-50"
+          >
+            {parsed ? (
+              <pre className="whitespace-pre-wrap text-sm">{JSON.stringify(parsed, null, 2)}</pre>
+            ) : (
+              <div className="text-sm">{response}</div>
+            )}
           </div>
-        </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+            <section className="p-4 border rounded bg-white">
+              <h3 className="font-semibold mb-2">Issues</h3>
+              <p className="text-sm text-slate-700">{sections.issues || "—"}</p>
+            </section>
+
+            <section className="p-4 border rounded bg-white">
+              <h3 className="font-semibold mb-2">Improvements</h3>
+              <p className="text-sm text-slate-700">{sections.improvements || "—"}</p>
+            </section>
+
+            <section className="p-4 border rounded bg-white">
+              <h3 className="font-semibold mb-2">Accessibility</h3>
+              <p className="text-sm text-slate-700">{sections.accessibility || "—"}</p>
+            </section>
+
+            <section className="p-4 border rounded bg-white">
+              <h3 className="font-semibold mb-2">Performance</h3>
+              <p className="text-sm text-slate-700">{sections.performance || "—"}</p>
+            </section>
+          </div>
+        </>
       )}
     </main>
   );
